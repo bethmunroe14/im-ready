@@ -14,7 +14,26 @@ import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 
 type FoundingMemberKind = 'planned-provider' | 'persona-preset';
 
+type TaskPriority = 'low' | 'medium' | 'high';
+type TaskRepeat = 'none' | 'daily' | 'weekly';
+
+type Subtask = { id: string; title: string; done: boolean };
+
+type Task = {
+  id: string;
+  title: string;
+  done: boolean;
+  priority: TaskPriority;
+  dueDate: string | null;
+  category: string;
+  notes: string;
+  subtasks: Subtask[];
+  repeat: TaskRepeat;
+  createdAt: string;
+};
+
 type FoundingMember = {
+  id: string;
   name: string;
   role: string;
   personality: string;
@@ -22,10 +41,9 @@ type FoundingMember = {
   kind: FoundingMemberKind;
 };
 
-type Task = { id: string; title: string; done: boolean };
-
 const FOUNDING_MEMBERS: FoundingMember[] = [
   {
+    id: 'council-nova',
     name: 'Nova',
     role: 'Lead assistant',
     personality: 'Warm, clear and encouraging',
@@ -33,13 +51,15 @@ const FOUNDING_MEMBERS: FoundingMember[] = [
     kind: 'planned-provider',
   },
   {
-    name: 'Muse',
+    id: 'council-muse',
+    name: 'Missy',
     role: 'Thoughtful assistant',
     personality: 'Calm, careful and helpful',
     department: 'Reflection',
     kind: 'planned-provider',
   },
   {
+    id: 'council-atlas',
     name: 'Atlas',
     role: 'Steady guide',
     personality: 'Grounded, practical and reassuring',
@@ -47,6 +67,7 @@ const FOUNDING_MEMBERS: FoundingMember[] = [
     kind: 'persona-preset',
   },
   {
+    id: 'council-lyra',
     name: 'Lyra',
     role: 'Creative companion',
     personality: 'Bright, curious and imaginative',
@@ -54,6 +75,23 @@ const FOUNDING_MEMBERS: FoundingMember[] = [
     kind: 'persona-preset',
   },
 ];
+
+// H1 (founder-decided Nov 25, Nova-confirmed): the persisted Council identity is the
+// stable member id (e.g. 'council-muse'). The display name ('Missy') is never persisted,
+// so future renames cannot invalidate a saved selection. Legacy saved display names
+// ('Muse', 'Nova', 'Atlas', 'Lyra') resolve to their stable id on load.
+const LEGACY_COUNCIL_NAME_TO_ID: Record<string, string> = {
+  Nova: 'council-nova',
+  Muse: 'council-muse',
+  Atlas: 'council-atlas',
+  Lyra: 'council-lyra',
+};
+
+const councilMemberById = (id: string): FoundingMember | undefined =>
+  FOUNDING_MEMBERS.find((member) => member.id === id);
+
+const councilDisplayName = (id: string): string =>
+  councilMemberById(id)?.name ?? id;
 
 const PROVIDERS: { name: string; status: 'Planned' }[] = [
   { name: 'ChatGPT', status: 'Planned' },
@@ -83,18 +121,385 @@ const C = {
 const TASKS_STORAGE_KEY = 'im-ready-tasks';
 const COUNCIL_SELECTION_STORAGE_KEY = 'im-ready-council-selection';
 const STARTER_TASKS: Task[] = [
-  { id: '1', title: 'Check today’s priorities', done: false },
-  { id: '2', title: 'Take a little time for yourself', done: false },
-  { id: '3', title: 'Review your goals', done: false },
+  {
+    id: '1',
+    title: 'Check today’s priorities',
+    done: false,
+    priority: 'medium',
+    dueDate: null,
+    category: 'General',
+    notes: '',
+    subtasks: [],
+    repeat: 'none',
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: '2',
+    title: 'Take a little time for yourself',
+    done: false,
+    priority: 'medium',
+    dueDate: null,
+    category: 'General',
+    notes: '',
+    subtasks: [],
+    repeat: 'none',
+    createdAt: '2026-01-02T00:00:00.000Z',
+  },
+  {
+    id: '3',
+    title: 'Review your goals',
+    done: false,
+    priority: 'medium',
+    dueDate: null,
+    category: 'General',
+    notes: '',
+    subtasks: [],
+    repeat: 'none',
+    createdAt: '2026-01-03T00:00:00.000Z',
+  },
 ];
 
-const isCouncilSelection = (value: unknown): value is string[] =>
-  Array.isArray(value) &&
-  value.every(
-    (name: unknown) =>
-      typeof name === 'string' &&
-      FOUNDING_MEMBERS.some((member) => member.name === name),
+// ---------------------------------------------------------------------------
+// Phase 3 Step 1 — pure task / Council helpers (exported for tests).
+// ---------------------------------------------------------------------------
+
+export const TASK_PRIORITIES: TaskPriority[] = ['low', 'medium', 'high'];
+export const TASK_REPEATS: TaskRepeat[] = ['none', 'daily', 'weekly'];
+
+export const isValidDueDate = (value: unknown): value is string => {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) {
+    return false;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
   );
+};
+
+export const normalizeSubtask = (value: unknown): Subtask | null => {
+  if (typeof value !== 'object' || value === null) {
+    return null;
+  }
+  const candidate = value as { id: unknown; title: unknown; done: unknown };
+  if (
+    typeof candidate.id !== 'string' ||
+    typeof candidate.title !== 'string' ||
+    candidate.title.trim() === '' ||
+    typeof candidate.done !== 'boolean'
+  ) {
+    return null;
+  }
+  return { id: candidate.id, title: candidate.title, done: candidate.done };
+};
+
+// Type-guard + normalizer (Safeguard 1, extended for Step 1): strict on
+// id/title/done, defaults for every optional field. Old-format tasks
+// (id/title/done only) load with defaults — nothing is dropped for missing
+// optional fields. Returns null only when a strict field fails.
+export const normalizeTask = (value: unknown): Task | null => {
+  if (typeof value !== 'object' || value === null) {
+    return null;
+  }
+  const candidate = value as {
+    id: unknown;
+    title: unknown;
+    done: unknown;
+    priority: unknown;
+    dueDate: unknown;
+    category: unknown;
+    notes: unknown;
+    subtasks: unknown;
+    repeat: unknown;
+    createdAt: unknown;
+  };
+  if (
+    typeof candidate.id !== 'string' ||
+    typeof candidate.title !== 'string' ||
+    candidate.title.trim() === '' ||
+    typeof candidate.done !== 'boolean'
+  ) {
+    return null;
+  }
+  const priority: TaskPriority =
+    candidate.priority === 'low' ||
+    candidate.priority === 'medium' ||
+    candidate.priority === 'high'
+      ? candidate.priority
+      : 'medium';
+  const dueDate = isValidDueDate(candidate.dueDate) ? candidate.dueDate : null;
+  const category =
+    typeof candidate.category === 'string' && candidate.category.trim() !== ''
+      ? candidate.category
+      : 'General';
+  const notes = typeof candidate.notes === 'string' ? candidate.notes : '';
+  const subtasks = Array.isArray(candidate.subtasks)
+    ? candidate.subtasks
+        .map((subtask) => normalizeSubtask(subtask))
+        .filter((subtask): subtask is Subtask => subtask !== null)
+    : [];
+  const repeat: TaskRepeat =
+    candidate.repeat === 'daily' || candidate.repeat === 'weekly'
+      ? candidate.repeat
+      : 'none';
+  const createdAt =
+    typeof candidate.createdAt === 'string' &&
+    !Number.isNaN(Date.parse(candidate.createdAt))
+      ? candidate.createdAt
+      : new Date().toISOString();
+  return {
+    id: candidate.id,
+    title: candidate.title,
+    done: candidate.done,
+    priority,
+    dueDate,
+    category,
+    notes,
+    subtasks,
+    repeat,
+    createdAt,
+  };
+};
+
+export type TasksLoadOutcome = 'empty' | 'ok' | 'normalized' | 'failed';
+
+export type TasksLoadResult = {
+  outcome: TasksLoadOutcome;
+  // null means "keep the tasks already in memory" (no stored value to apply).
+  tasks: Task[] | null;
+  dropped: number;
+};
+
+// T7 task loader decision (Path 3 Option B, founder-decided Nov 25):
+// - 'empty': nothing stored — keep in-memory tasks, no resave needed.
+// - 'ok': every stored record valid — load as-is.
+// - 'normalized': array with some invalid records — keep the valid ones, drop
+//   the invalid ones; the caller resaves the normalized subset and notifies.
+// - 'failed': malformed JSON or non-array — show starters in memory, enter
+//   protected recovery (no resave; the save guard blocks while the flag is set).
+export const resolveLoadedTasks = (saved: string | null): TasksLoadResult => {
+  if (saved === null) {
+    return { outcome: 'empty', tasks: null, dropped: 0 };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(saved);
+  } catch (error) {
+    console.warn('Unable to parse saved tasks; using starter tasks.', error);
+    return { outcome: 'failed', tasks: STARTER_TASKS, dropped: 0 };
+  }
+  if (!Array.isArray(parsed)) {
+    console.warn('Saved tasks were malformed; using starter tasks.');
+    return { outcome: 'failed', tasks: STARTER_TASKS, dropped: 0 };
+  }
+  const validTasks = parsed
+    .map((task) => normalizeTask(task))
+    .filter((task): task is Task => task !== null);
+  const dropped = parsed.length - validTasks.length;
+  if (dropped > 0) {
+    console.warn(`Dropped ${dropped} invalid saved task(s); kept ${validTasks.length}.`);
+  }
+  return {
+    outcome: dropped > 0 ? 'normalized' : 'ok',
+    tasks: validTasks,
+    dropped,
+  };
+};
+
+export type CouncilLoadOutcome = 'empty' | 'ok' | 'normalized' | 'failed';
+
+export type CouncilLoadResult = {
+  outcome: CouncilLoadOutcome;
+  // null means "keep the selection already in memory".
+  ids: string[] | null;
+  dropped: number;
+  migrated: boolean;
+};
+
+// T7 Council loader decision (same Path 3 Option B shape as tasks):
+// legacy display names resolve to stable ids (H1 migration); unknown entries
+// are dropped; malformed JSON / non-array enters protected recovery.
+export const resolveLoadedCouncilSelection = (
+  saved: string | null,
+): CouncilLoadResult => {
+  if (saved === null) {
+    return { outcome: 'empty', ids: null, dropped: 0, migrated: false };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(saved);
+  } catch (error) {
+    console.warn('Unable to parse saved Council selection.', error);
+    return { outcome: 'failed', ids: [], dropped: 0, migrated: false };
+  }
+  if (!Array.isArray(parsed)) {
+    console.warn('Saved Council selection was malformed.');
+    return { outcome: 'failed', ids: [], dropped: 0, migrated: false };
+  }
+  const ids: string[] = [];
+  let dropped = 0;
+  let migrated = false;
+  parsed.forEach((entry: unknown) => {
+    if (typeof entry !== 'string') {
+      dropped += 1;
+      return;
+    }
+    if (councilMemberById(entry)) {
+      ids.push(entry);
+      return;
+    }
+    const mapped = LEGACY_COUNCIL_NAME_TO_ID[entry];
+    if (mapped) {
+      ids.push(mapped);
+      migrated = true;
+      return;
+    }
+    dropped += 1;
+  });
+  return {
+    outcome: dropped > 0 || migrated ? 'normalized' : 'ok',
+    ids,
+    dropped,
+    migrated,
+  };
+};
+
+export const todayIso = (): string => {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+export const addDaysIso = (isoDate: string, days: number): string => {
+  const [year, month, day] = isoDate.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day + days));
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(date.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+const PRIORITY_RANK: Record<TaskPriority, number> = { high: 0, medium: 1, low: 2 };
+
+// Shared sort (My Day AND the Home card): overdue first, then due date
+// ascending (no date last), then priority high → medium → low, then oldest first.
+export const sortTasks = (tasks: Task[], today: string): Task[] =>
+  [...tasks].sort((a, b) => {
+    const aOverdue = a.dueDate !== null && a.dueDate < today && !a.done;
+    const bOverdue = b.dueDate !== null && b.dueDate < today && !b.done;
+    if (aOverdue !== bOverdue) {
+      return aOverdue ? -1 : 1;
+    }
+    if (a.dueDate !== b.dueDate) {
+      if (a.dueDate === null) {
+        return 1;
+      }
+      if (b.dueDate === null) {
+        return -1;
+      }
+      return a.dueDate < b.dueDate ? -1 : 1;
+    }
+    if (PRIORITY_RANK[a.priority] !== PRIORITY_RANK[b.priority]) {
+      return PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
+    }
+    return a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0;
+  });
+
+export type TaskFilter = 'all' | 'today' | 'upcoming' | 'overdue' | 'completed';
+
+export const filterTasks = (
+  tasks: Task[],
+  search: string,
+  filter: TaskFilter,
+  category: string,
+  today: string,
+): Task[] => {
+  const query = search.trim().toLowerCase();
+  return tasks.filter((task) => {
+    if (query !== '') {
+      const haystack = `${task.title}\n${task.notes}`.toLowerCase();
+      if (!haystack.includes(query)) {
+        return false;
+      }
+    }
+    if (category !== 'All categories' && task.category !== category) {
+      return false;
+    }
+    switch (filter) {
+      case 'today':
+        return task.dueDate === today;
+      case 'upcoming':
+        return task.dueDate !== null && task.dueDate > today;
+      case 'overdue':
+        return task.dueDate !== null && task.dueDate < today && !task.done;
+      case 'completed':
+        return task.done;
+      case 'all':
+      default:
+        return true;
+    }
+  });
+};
+
+export const isDuplicateTask = (
+  tasks: Task[],
+  title: string,
+  dueDate: string | null,
+  category: string,
+): boolean => {
+  const normalizedTitle = title.trim().toLowerCase();
+  return tasks.some(
+    (task) =>
+      task.title.trim().toLowerCase() === normalizedTitle &&
+      task.dueDate === dueDate &&
+      task.category === category,
+  );
+};
+
+export const newTaskId = (): string =>
+  Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+export const dueDateLabel = (dueDate: string | null, today: string): string | null => {
+  if (dueDate === null) {
+    return null;
+  }
+  if (dueDate === today) {
+    return 'Today';
+  }
+  if (dueDate === addDaysIso(today, 1)) {
+    return 'Tomorrow';
+  }
+  if (dueDate < today) {
+    return 'Overdue';
+  }
+  return dueDate;
+};
+
+// Recovery-notice wording — PROPOSAL ONLY (Nova's draft, Nov 25). NOT
+// founder-approved. Beth still needs to approve the wording; the mechanism
+// (show a dismissible, non-blocking notice after normalization, or after a
+// failed read) is implemented here, the words are not final.
+export const TASKS_NORMALIZED_NOTICE =
+  'Some saved tasks could not be read, so we kept the good ones and tidied up the rest.';
+export const TASKS_READ_FAILED_NOTICE =
+  'We could not read your saved tasks, so nothing was changed. Your starter list is showing for now.';
+export const COUNCIL_NORMALIZED_NOTICE =
+  'Some saved Council picks could not be read, so we kept the good ones and tidied up the rest.';
+export const COUNCIL_READ_FAILED_NOTICE =
+  'We could not read your saved Council picks, so nothing was changed.';
 
 type Tab = 'Home' | 'My Day' | 'Goals' | 'Profile';
 type Screen = 'home' | 'council';
@@ -106,9 +511,31 @@ export default function App() {
   const [tasks, setTasks] = useState(STARTER_TASKS);
   const [tasksLoaded, setTasksLoaded] = useState(false);
   const [tasksLoadFailed, setTasksLoadFailed] = useState(false);
-  const [selectedMemberNames, setSelectedMemberNames] = useState<string[]>([]);
+  const [tasksReloadNonce, setTasksReloadNonce] = useState(0);
+  const [tasksNotice, setTasksNotice] = useState<string | null>(null);
+  const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
   const [councilSelectionLoaded, setCouncilSelectionLoaded] = useState(false);
   const [councilSelectionLoadFailed, setCouncilSelectionLoadFailed] = useState(false);
+  const [councilReloadNonce, setCouncilReloadNonce] = useState(0);
+  const [councilNotice, setCouncilNotice] = useState<string | null>(null);
+  // My Day (Phase 3 Step 1) UI state
+  const [newTaskTitle, setNewTaskTitle] = useState('');
+  const [taskMessage, setTaskMessage] = useState<string | null>(null);
+  const [taskSearch, setTaskSearch] = useState('');
+  const [taskFilter, setTaskFilter] = useState<TaskFilter>('all');
+  const [taskCategoryFilter, setTaskCategoryFilter] = useState('All categories');
+  const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
+  const [editingDraft, setEditingDraft] = useState<{
+    id: string;
+    title: string;
+    notes: string;
+    dueDate: string;
+    category: string;
+    priority: TaskPriority;
+    repeat: TaskRepeat;
+  } | null>(null);
+  const [confirmingDeleteTask, setConfirmingDeleteTask] = useState<string | null>(null);
+  const [newSubtaskTitle, setNewSubtaskTitle] = useState('');
   const [meetingPaused, setMeetingPaused] = useState<boolean>(false);
   const [meetingEnded, setMeetingEnded] = useState<boolean>(false);
   const [mutedMembers, setMutedMembers] = useState<string[]>([]);
@@ -127,35 +554,31 @@ export default function App() {
     const loadTasks = async () => {
       try {
         const savedTasks = await AsyncStorage.getItem(TASKS_STORAGE_KEY);
+        // Safeguard 3: isActive check immediately after the await.
         if (!isActive) {
           return;
         }
-        if (savedTasks !== null) {
-          let parsedTasks: unknown;
-          try {
-            parsedTasks = JSON.parse(savedTasks);
-          } catch (error) {
-            console.warn('Unable to parse saved tasks; using starter tasks.', error);
-            setTasks(STARTER_TASKS);
-            setTasksLoaded(true);
-            return;
-          }
-          if (Array.isArray(parsedTasks)) {
-            const validTasks = parsedTasks.filter(
-              (task: unknown): task is Task =>
-                typeof task === 'object' &&
-                task !== null &&
-                typeof (task as { id: unknown }).id === 'string' &&
-                typeof (task as { title: unknown }).title === 'string' &&
-                typeof (task as { done: unknown }).done === 'boolean',
-            );
-            setTasks(validTasks);
-          } else {
-            console.warn('Saved tasks were malformed; using starter tasks.');
-            setTasks(STARTER_TASKS);
-          }
+        const result = resolveLoadedTasks(savedTasks);
+        if (result.outcome === 'failed') {
+          // Protected recovery: starters in memory, failure flag set, so the
+          // save effect cannot persist over the unreadable stored value.
+          setTasks(STARTER_TASKS);
+          setTasksLoadFailed(true);
+          setTasksLoaded(true);
+          setTasksNotice(TASKS_READ_FAILED_NOTICE);
+          return;
         }
+        if (result.tasks !== null) {
+          setTasks(result.tasks);
+        }
+        // Only a successful (re-)read clears the failure flag (T7-10).
+        setTasksLoadFailed(false);
         setTasksLoaded(true);
+        // A clean (re-)read clears any stale failure notice; normalization
+        // shows the (proposal-wording) notice instead.
+        setTasksNotice(
+          result.outcome === 'normalized' ? TASKS_NORMALIZED_NOTICE : null,
+        );
       } catch (error) {
         if (!isActive) {
           return;
@@ -163,6 +586,7 @@ export default function App() {
         console.warn('Unable to load saved tasks.', error);
         setTasksLoadFailed(true);
         setTasksLoaded(true);
+        setTasksNotice(TASKS_READ_FAILED_NOTICE);
       }
     };
 
@@ -171,7 +595,7 @@ export default function App() {
     return () => {
       isActive = false;
     };
-  }, []);
+  }, [tasksReloadNonce]);
 
   useEffect(() => {
     if (!tasksLoaded || tasksLoadFailed) {
@@ -197,27 +621,31 @@ export default function App() {
         const savedSelection = await AsyncStorage.getItem(
           COUNCIL_SELECTION_STORAGE_KEY,
         );
+        // Safeguard 3: isActive check immediately after the await.
         if (!isActive) {
           return;
         }
-        if (savedSelection !== null) {
-          let parsedSelection: unknown;
-          try {
-            parsedSelection = JSON.parse(savedSelection);
-          } catch (error) {
-            console.warn('Unable to parse saved Council selection.', error);
-            setSelectedMemberNames([]);
-            setCouncilSelectionLoaded(true);
-            return;
-          }
-          if (!isCouncilSelection(parsedSelection)) {
-            setSelectedMemberNames([]);
-            setCouncilSelectionLoaded(true);
-            return;
-          }
-          setSelectedMemberNames(parsedSelection);
+        const result = resolveLoadedCouncilSelection(savedSelection);
+        if (result.outcome === 'failed') {
+          // Protected recovery: empty selection in memory, failure flag set,
+          // so the save effect cannot persist over the unreadable value.
+          setSelectedMemberIds([]);
+          setCouncilSelectionLoadFailed(true);
+          setCouncilSelectionLoaded(true);
+          setCouncilNotice(COUNCIL_READ_FAILED_NOTICE);
+          return;
         }
+        if (result.ids !== null) {
+          setSelectedMemberIds(result.ids);
+        }
+        // Only a successful (re-)read clears the failure flag (T7-10).
+        setCouncilSelectionLoadFailed(false);
         setCouncilSelectionLoaded(true);
+        // A clean (re-)read clears any stale failure notice; normalization
+        // shows the (proposal-wording) notice instead.
+        setCouncilNotice(
+          result.outcome === 'normalized' ? COUNCIL_NORMALIZED_NOTICE : null,
+        );
       } catch (error) {
         console.warn('Unable to load Council selection.', error);
         if (!isActive) {
@@ -225,6 +653,7 @@ export default function App() {
         }
         setCouncilSelectionLoadFailed(true);
         setCouncilSelectionLoaded(true);
+        setCouncilNotice(COUNCIL_READ_FAILED_NOTICE);
       }
     };
 
@@ -233,7 +662,7 @@ export default function App() {
     return () => {
       isActive = false;
     };
-  }, []);
+  }, [councilReloadNonce]);
 
   useEffect(() => {
     if (!councilSelectionLoaded || councilSelectionLoadFailed) {
@@ -244,7 +673,7 @@ export default function App() {
       try {
         await AsyncStorage.setItem(
           COUNCIL_SELECTION_STORAGE_KEY,
-          JSON.stringify(selectedMemberNames),
+          JSON.stringify(selectedMemberIds),
         );
       } catch (error) {
         console.warn('Unable to save Council selection.', error);
@@ -252,29 +681,29 @@ export default function App() {
     };
 
     void saveCouncilSelection();
-  }, [selectedMemberNames, councilSelectionLoaded, councilSelectionLoadFailed]);
+  }, [selectedMemberIds, councilSelectionLoaded, councilSelectionLoadFailed]);
 
-  const toggleCouncilMember = (memberName: string) => {
-    setCouncilSelectionLoadFailed(false);
-    setSelectedMemberNames((current) =>
-      current.includes(memberName)
-        ? current.filter((name) => name !== memberName)
-        : [...current, memberName],
+  // T7-10: tapping a member must NOT clear the load-failure flag. The flag is
+  // cleared only by a successful (re-)read in the load effect, so a failed
+  // read can never be overwritten by the first tap.
+  const toggleCouncilMember = (memberId: string) => {
+    setSelectedMemberIds((current) =>
+      current.includes(memberId)
+        ? current.filter((id) => id !== memberId)
+        : [...current, memberId],
     );
   };
 
   const selectAllCouncilMembers = () => {
-    setCouncilSelectionLoadFailed(false);
-    setSelectedMemberNames(FOUNDING_MEMBERS.map((member) => member.name));
+    setSelectedMemberIds(FOUNDING_MEMBERS.map((member) => member.id));
   };
 
   const clearAllCouncilMembers = () => {
-    setCouncilSelectionLoadFailed(false);
-    setSelectedMemberNames([]);
+    setSelectedMemberIds([]);
   };
 
-  const activeCouncilMembers = selectedMemberNames
-    .map((name) => FOUNDING_MEMBERS.find((member) => member.name === name))
+  const activeCouncilMembers = selectedMemberIds
+    .map((id) => councilMemberById(id))
     .filter(
       (member): member is FoundingMember =>
         member !== undefined && !dismissedMembers.includes(member.name),
@@ -435,11 +864,233 @@ export default function App() {
 
   const completed = useMemo(() => tasks.filter((task) => task.done).length, [tasks]);
 
+  // Shared sort (My Day AND the Home card) — one ordering everywhere.
+  const sortedTasks = useMemo(() => sortTasks(tasks, todayIso()), [tasks]);
+
+  const taskCategories = useMemo(() => {
+    const seen: string[] = [];
+    tasks.forEach((task) => {
+      if (!seen.includes(task.category)) {
+        seen.push(task.category);
+      }
+    });
+    return seen;
+  }, [tasks]);
+
+  const visibleTasks = useMemo(
+    () =>
+      filterTasks(
+        sortedTasks,
+        taskSearch,
+        taskFilter,
+        taskCategoryFilter,
+        todayIso(),
+      ),
+    [sortedTasks, taskSearch, taskFilter, taskCategoryFilter],
+  );
+
+  // T7-10: toggling a task must NOT clear the load-failure flag. The flag is
+  // cleared only by a successful (re-)read in the load effect, so a failed
+  // read can never be overwritten by the first tap.
   const toggleTask = (id: string) => {
-    setTasksLoadFailed(false);
+    setTasks((current) => {
+      const target = current.find((task) => task.id === id);
+      if (!target) {
+        return current;
+      }
+      const nextDone = !target.done;
+      const updated = current.map((task) =>
+        task.id === id ? { ...task, done: nextDone } : task,
+      );
+      if (nextDone && (target.repeat === 'daily' || target.repeat === 'weekly')) {
+        const nextDue =
+          target.dueDate !== null
+            ? addDaysIso(target.dueDate, target.repeat === 'daily' ? 1 : 7)
+            : null;
+        const nextTask: Task = {
+          ...target,
+          id: newTaskId(),
+          done: false,
+          dueDate: nextDue,
+          subtasks: target.subtasks.map((subtask) => ({ ...subtask, done: false })),
+          createdAt: new Date().toISOString(),
+        };
+        return [...updated, nextTask];
+      }
+      return updated;
+    });
+  };
+
+  const addTask = (title: string) => {
+    const trimmed = title.trim();
+    if (trimmed === '') {
+      setTaskMessage('Give it a name first — even a tiny one counts.');
+      return;
+    }
+    if (isDuplicateTask(tasks, trimmed, null, 'General')) {
+      setTaskMessage('That one is already on your list.');
+      return;
+    }
+    const task: Task = {
+      id: newTaskId(),
+      title: trimmed,
+      done: false,
+      priority: 'medium',
+      dueDate: null,
+      category: 'General',
+      notes: '',
+      subtasks: [],
+      repeat: 'none',
+      createdAt: new Date().toISOString(),
+    };
+    setTasks((current) => [...current, task]);
+    setNewTaskTitle('');
+    setTaskMessage(null);
+  };
+
+  const editTask = (
+    id: string,
+    patch: Partial<Omit<Task, 'id' | 'createdAt'>>,
+  ) => {
+    if (patch.title !== undefined && patch.title.trim() === '') {
+      setTaskMessage('A task needs a name — the old one is kept.');
+      return;
+    }
     setTasks((current) =>
-      current.map((task) => (task.id === id ? { ...task, done: !task.done } : task)),
+      current.map((task) =>
+        task.id === id
+          ? {
+              ...task,
+              ...patch,
+              title:
+                patch.title !== undefined ? patch.title.trim() : task.title,
+            }
+          : task,
+      ),
     );
+  };
+
+  const deleteTask = (id: string) => {
+    setTasks((current) => current.filter((task) => task.id !== id));
+    if (expandedTaskId === id) {
+      setExpandedTaskId(null);
+      setEditingDraft(null);
+    }
+    setConfirmingDeleteTask(null);
+  };
+
+  const toggleSubtask = (taskId: string, subtaskId: string) => {
+    setTasks((current) =>
+      current.map((task) =>
+        task.id === taskId
+          ? {
+              ...task,
+              subtasks: task.subtasks.map((subtask) =>
+                subtask.id === subtaskId
+                  ? { ...subtask, done: !subtask.done }
+                  : subtask,
+              ),
+            }
+          : task,
+      ),
+    );
+  };
+
+  const addSubtask = (taskId: string, title: string) => {
+    const trimmed = title.trim();
+    if (trimmed === '') {
+      setTaskMessage('Give the step a name first.');
+      return;
+    }
+    const subtask: Subtask = {
+      id: newTaskId(),
+      title: trimmed,
+      done: false,
+    };
+    setTasks((current) =>
+      current.map((task) =>
+        task.id === taskId
+          ? { ...task, subtasks: [...task.subtasks, subtask] }
+          : task,
+      ),
+    );
+    setNewSubtaskTitle('');
+  };
+
+  const deleteSubtask = (taskId: string, subtaskId: string) => {
+    setTasks((current) =>
+      current.map((task) =>
+        task.id === taskId
+          ? {
+              ...task,
+              subtasks: task.subtasks.filter(
+                (subtask) => subtask.id !== subtaskId,
+              ),
+            }
+          : task,
+      ),
+    );
+  };
+
+  const expandTaskEditor = (task: Task) => {
+    setExpandedTaskId(task.id);
+    setEditingDraft({
+      id: task.id,
+      title: task.title,
+      notes: task.notes,
+      dueDate: task.dueDate ?? '',
+      category: task.category,
+      priority: task.priority,
+      repeat: task.repeat,
+    });
+    setConfirmingDeleteTask(null);
+    setTaskMessage(null);
+  };
+
+  const closeTaskEditor = () => {
+    setExpandedTaskId(null);
+    setEditingDraft(null);
+    setConfirmingDeleteTask(null);
+    setNewSubtaskTitle('');
+    setTaskMessage(null);
+  };
+
+  const saveTaskEditor = () => {
+    if (!editingDraft) {
+      return;
+    }
+    const dueDate = editingDraft.dueDate.trim();
+    if (dueDate !== '' && !isValidDueDate(dueDate)) {
+      setTaskMessage('That date does not look right — use YYYY-MM-DD, like 2026-12-01.');
+      return;
+    }
+    const category =
+      editingDraft.category.trim() === '' ? 'General' : editingDraft.category.trim();
+    editTask(editingDraft.id, {
+      title: editingDraft.title,
+      notes: editingDraft.notes,
+      dueDate: dueDate === '' ? null : dueDate,
+      category,
+      priority: editingDraft.priority,
+      repeat: editingDraft.repeat,
+    });
+    // editTask refuses an empty title and leaves the editor open with the message.
+    if (editingDraft.title.trim() !== '') {
+      closeTaskEditor();
+    }
+  };
+
+  const retryTasksLoad = () => {
+    setTasksReloadNonce((current) => current + 1);
+  };
+
+  const retryCouncilLoad = () => {
+    setCouncilReloadNonce((current) => current + 1);
+  };
+
+  const dismissNotices = () => {
+    setTasksNotice(null);
+    setCouncilNotice(null);
   };
 
   const renderHome = () => (
@@ -480,8 +1131,8 @@ export default function App() {
           <Text style={styles.progressText}>{completed}/{tasks.length} done</Text>
         </View>
         <View style={styles.progressTrack}><View style={[styles.progressFill, { width: `${tasks.length === 0 ? 0 : (completed / tasks.length) * 100}%` }]} /></View>
-        {tasks.slice(0, 2).map((task) => (
-          <TouchableOpacity key={task.id} style={styles.taskRow} onPress={() => toggleTask(task.id)} activeOpacity={0.7}>
+        {sortedTasks.slice(0, 2).map((task) => (
+          <TouchableOpacity key={task.id} style={styles.taskRow} onPress={() => toggleTask(task.id)} activeOpacity={0.7} accessibilityRole="checkbox" accessibilityLabel={`Mark ${task.title} as ${task.done ? 'not done' : 'done'}`} testID={`toggleTask-${task.id}`}>
             <View style={[styles.check, task.done && styles.checkDone]}>{task.done ? <Text style={styles.checkMark}>✓</Text> : null}</View>
             <Text style={[styles.taskText, task.done && styles.taskDone]}>{task.title}</Text>
           </TouchableOpacity>
@@ -509,7 +1160,408 @@ export default function App() {
     </View>
   );
 
+  const renderMyDay = () => {
+    const today = todayIso();
+    const filterChips: { key: TaskFilter; label: string }[] = [
+      { key: 'all', label: 'All' },
+      { key: 'today', label: 'Today' },
+      { key: 'upcoming', label: 'Upcoming' },
+      { key: 'overdue', label: 'Overdue' },
+      { key: 'completed', label: 'Completed' },
+    ];
+    return (
+      <View style={styles.todoPanel}>
+        <View style={styles.largeIcon}><Text style={{ fontSize: 34 }}>☀️</Text></View>
+        <Text style={styles.emptyTitle}>Your day, your pace.</Text>
+        <Text style={styles.emptySub}>A flexible place for tasks and routines. You can change or reschedule anything.</Text>
+
+        <View style={styles.addRow}>
+          <TextInput
+            style={styles.addInput}
+            value={newTaskTitle}
+            onChangeText={setNewTaskTitle}
+            onSubmitEditing={() => addTask(newTaskTitle)}
+            placeholder="Add something to do…"
+            placeholderTextColor={C.muted}
+            accessibilityRole="text"
+            accessibilityLabel="Add a task"
+            testID="addTaskInput"
+            returnKeyType="done"
+          />
+          <TouchableOpacity
+            style={styles.addButton}
+            onPress={() => addTask(newTaskTitle)}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel="Add task"
+            testID="addTaskButton"
+          >
+            <Text style={styles.addButtonText}>Add</Text>
+          </TouchableOpacity>
+        </View>
+        {taskMessage ? (
+          <Text style={styles.taskMessage} accessibilityLiveRegion="polite">{taskMessage}</Text>
+        ) : null}
+
+        <TextInput
+          style={styles.searchInput}
+          value={taskSearch}
+          onChangeText={setTaskSearch}
+          placeholder="Search tasks and notes…"
+          placeholderTextColor={C.muted}
+          accessibilityRole="search"
+          accessibilityLabel="Search tasks"
+          testID="taskSearchInput"
+          returnKeyType="search"
+        />
+
+        <View style={styles.chipRow}>
+          {filterChips.map((chip) => (
+            <TouchableOpacity
+              key={chip.key}
+              style={[styles.chip, taskFilter === chip.key && styles.chipSelected]}
+              onPress={() => setTaskFilter(chip.key)}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel={`Filter tasks: ${chip.label}`}
+              testID={`filterChip-${chip.key}`}
+            >
+              <Text style={[styles.chipText, taskFilter === chip.key && styles.chipTextSelected]}>{chip.label}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+        <View style={styles.chipRow}>
+          <TouchableOpacity
+            style={[styles.chip, taskCategoryFilter === 'All categories' && styles.chipSelected]}
+            onPress={() => setTaskCategoryFilter('All categories')}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel="Show all categories"
+            testID="filterChip-category-all"
+          >
+            <Text style={[styles.chipText, taskCategoryFilter === 'All categories' && styles.chipTextSelected]}>All categories</Text>
+          </TouchableOpacity>
+          {taskCategories.map((category) => (
+            <TouchableOpacity
+              key={category}
+              style={[styles.chip, taskCategoryFilter === category && styles.chipSelected]}
+              onPress={() => setTaskCategoryFilter(category)}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel={`Filter by category ${category}`}
+              testID={`filterChip-category-${category}`}
+            >
+              <Text style={[styles.chipText, taskCategoryFilter === category && styles.chipTextSelected]}>{category}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {tasks.length === 0 ? (
+          <Text style={styles.emptySub}>Nothing here yet — add your first small step when you’re ready.</Text>
+        ) : visibleTasks.length === 0 ? (
+          <Text style={styles.emptySub}>Nothing matches that filter.</Text>
+        ) : (
+          visibleTasks.map((task) => {
+            const isExpanded = expandedTaskId === task.id;
+            const doneSubtasks = task.subtasks.filter((subtask) => subtask.done).length;
+            const label = dueDateLabel(task.dueDate, today);
+            const isOverdue =
+              task.dueDate !== null && task.dueDate < today && !task.done;
+            return (
+              <View key={task.id} style={styles.todoItem}>
+                <View style={styles.todoRow}>
+                  <TouchableOpacity
+                    onPress={() => toggleTask(task.id)}
+                    activeOpacity={0.7}
+                    accessibilityRole="checkbox"
+                    accessibilityLabel={`Mark ${task.title} as ${task.done ? 'not done' : 'done'}`}
+                    testID={`toggleTask-${task.id}`}
+                    style={styles.todoCheckButton}
+                  >
+                    <View style={[styles.check, task.done && styles.checkDone]}>
+                      {task.done ? <Text style={styles.checkMark}>✓</Text> : null}
+                    </View>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.todoTitleButton}
+                    onPress={() => (isExpanded ? closeTaskEditor() : expandTaskEditor(task))}
+                    activeOpacity={0.7}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${isExpanded ? 'Close editor for' : 'Edit'} ${task.title}`}
+                    testID={`editTask-${task.id}`}
+                  >
+                    <Text style={[styles.taskText, task.done && styles.taskDone]}>{task.title}</Text>
+                    <View style={styles.todoMetaRow}>
+                      <View
+                        style={[
+                          styles.priorityDot,
+                          task.priority === 'high'
+                            ? styles.priorityDotHigh
+                            : task.priority === 'low'
+                              ? styles.priorityDotLow
+                              : styles.priorityDotMedium,
+                        ]}
+                      />
+                      <Text style={styles.priorityText}>{task.priority}</Text>
+                      {label ? (
+                        <Text style={[styles.dueLabel, isOverdue && styles.dueLabelOverdue]}>{label}</Text>
+                      ) : null}
+                      <Text style={styles.categoryTag}>{task.category}</Text>
+                      {task.subtasks.length > 0 ? (
+                        <Text style={styles.subtaskProgress}>{doneSubtasks}/{task.subtasks.length}</Text>
+                      ) : null}
+                    </View>
+                  </TouchableOpacity>
+                </View>
+                {isExpanded && editingDraft ? (
+                  <View style={styles.editorPanel}>
+                    <Text style={styles.editorLabel}>Title</Text>
+                    <TextInput
+                      style={styles.editorInput}
+                      value={editingDraft.title}
+                      onChangeText={(value) => setEditingDraft({ ...editingDraft, title: value })}
+                      accessibilityRole="text"
+                      accessibilityLabel="Edit task title"
+                      testID="editTaskTitle"
+                    />
+                    <Text style={styles.editorLabel}>Notes</Text>
+                    <TextInput
+                      style={[styles.editorInput, styles.editorNotes]}
+                      value={editingDraft.notes}
+                      onChangeText={(value) => setEditingDraft({ ...editingDraft, notes: value })}
+                      multiline
+                      placeholder="Anything that helps…"
+                      placeholderTextColor={C.muted}
+                      accessibilityRole="text"
+                      accessibilityLabel="Edit task notes"
+                      testID="editTaskNotes"
+                    />
+                    <Text style={styles.editorLabel}>Priority</Text>
+                    <View style={styles.pickerRow}>
+                      {TASK_PRIORITIES.map((priority) => (
+                        <TouchableOpacity
+                          key={priority}
+                          style={[styles.chip, editingDraft.priority === priority && styles.chipSelected]}
+                          onPress={() => setEditingDraft({ ...editingDraft, priority })}
+                          activeOpacity={0.7}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Set priority ${priority}`}
+                          testID={`priorityPicker-${priority}`}
+                        >
+                          <Text style={[styles.chipText, editingDraft.priority === priority && styles.chipTextSelected]}>
+                            {priority === 'low' ? 'Low' : priority === 'medium' ? 'Medium' : 'High'}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                    <Text style={styles.editorLabel}>Due date</Text>
+                    <View style={styles.addRow}>
+                      <TextInput
+                        style={styles.addInput}
+                        value={editingDraft.dueDate}
+                        onChangeText={(value) => setEditingDraft({ ...editingDraft, dueDate: value })}
+                        placeholder="YYYY-MM-DD"
+                        placeholderTextColor={C.muted}
+                        accessibilityRole="text"
+                        accessibilityLabel="Edit due date, format year month day"
+                        testID="taskDueDateInput"
+                      />
+                      <TouchableOpacity
+                        style={styles.chip}
+                        onPress={() => setEditingDraft({ ...editingDraft, dueDate: todayIso() })}
+                        activeOpacity={0.7}
+                        accessibilityRole="button"
+                        accessibilityLabel="Set due date to today"
+                        testID="dueDateToday"
+                      >
+                        <Text style={styles.chipText}>Today</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.chip}
+                        onPress={() => setEditingDraft({ ...editingDraft, dueDate: addDaysIso(todayIso(), 1) })}
+                        activeOpacity={0.7}
+                        accessibilityRole="button"
+                        accessibilityLabel="Set due date to tomorrow"
+                        testID="dueDateTomorrow"
+                      >
+                        <Text style={styles.chipText}>Tomorrow</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.chip}
+                        onPress={() => setEditingDraft({ ...editingDraft, dueDate: '' })}
+                        activeOpacity={0.7}
+                        accessibilityRole="button"
+                        accessibilityLabel="Clear due date"
+                        testID="dueDateClear"
+                      >
+                        <Text style={styles.chipText}>Clear</Text>
+                      </TouchableOpacity>
+                    </View>
+                    <Text style={styles.editorLabel}>Category</Text>
+                    <TextInput
+                      style={styles.editorInput}
+                      value={editingDraft.category}
+                      onChangeText={(value) => setEditingDraft({ ...editingDraft, category: value })}
+                      accessibilityRole="text"
+                      accessibilityLabel="Edit category"
+                      testID="editTaskCategory"
+                    />
+                    <View style={styles.chipRow}>
+                      {taskCategories.map((category) => (
+                        <TouchableOpacity
+                          key={category}
+                          style={[styles.chip, editingDraft.category === category && styles.chipSelected]}
+                          onPress={() => setEditingDraft({ ...editingDraft, category })}
+                          activeOpacity={0.7}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Set category ${category}`}
+                          testID={`categoryPicker-${category}`}
+                        >
+                          <Text style={[styles.chipText, editingDraft.category === category && styles.chipTextSelected]}>{category}</Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                    <Text style={styles.editorLabel}>Repeat</Text>
+                    <View style={styles.pickerRow}>
+                      {TASK_REPEATS.map((repeat) => (
+                        <TouchableOpacity
+                          key={repeat}
+                          style={[styles.chip, editingDraft.repeat === repeat && styles.chipSelected]}
+                          onPress={() => setEditingDraft({ ...editingDraft, repeat })}
+                          activeOpacity={0.7}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Set repeat ${repeat}`}
+                          testID={`repeatPicker-${repeat}`}
+                        >
+                          <Text style={[styles.chipText, editingDraft.repeat === repeat && styles.chipTextSelected]}>
+                            {repeat === 'none' ? 'None' : repeat === 'daily' ? 'Daily' : 'Weekly'}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                    <Text style={styles.editorLabel}>Smaller steps</Text>
+                    {task.subtasks.map((subtask) => (
+                      <View key={subtask.id} style={styles.subtaskRow}>
+                        <TouchableOpacity
+                          onPress={() => toggleSubtask(task.id, subtask.id)}
+                          activeOpacity={0.7}
+                          accessibilityRole="checkbox"
+                          accessibilityLabel={`Mark step ${subtask.title} as ${subtask.done ? 'not done' : 'done'}`}
+                          testID={`toggleSubtask-${subtask.id}`}
+                          style={styles.todoCheckButton}
+                        >
+                          <View style={[styles.check, subtask.done && styles.checkDone]}>
+                            {subtask.done ? <Text style={styles.checkMark}>✓</Text> : null}
+                          </View>
+                        </TouchableOpacity>
+                        <Text style={[styles.taskText, subtask.done && styles.taskDone]}>{subtask.title}</Text>
+                        <TouchableOpacity
+                          onPress={() => deleteSubtask(task.id, subtask.id)}
+                          activeOpacity={0.7}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Remove step ${subtask.title}`}
+                          testID={`deleteSubtask-${subtask.id}`}
+                        >
+                          <Text style={styles.removeText}>✕</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ))}
+                    <View style={styles.addRow}>
+                      <TextInput
+                        style={styles.addInput}
+                        value={newSubtaskTitle}
+                        onChangeText={setNewSubtaskTitle}
+                        onSubmitEditing={() => addSubtask(task.id, newSubtaskTitle)}
+                        placeholder="Add a smaller step…"
+                        placeholderTextColor={C.muted}
+                        accessibilityRole="text"
+                        accessibilityLabel="Add a smaller step"
+                        testID="addSubtaskInput"
+                        returnKeyType="done"
+                      />
+                      <TouchableOpacity
+                        style={styles.addButton}
+                        onPress={() => addSubtask(task.id, newSubtaskTitle)}
+                        activeOpacity={0.8}
+                        accessibilityRole="button"
+                        accessibilityLabel="Add smaller step"
+                        testID="addSubtaskButton"
+                      >
+                        <Text style={styles.addButtonText}>Add</Text>
+                      </TouchableOpacity>
+                    </View>
+                    <View style={styles.editorActions}>
+                      <TouchableOpacity
+                        style={[styles.queenButton, styles.editorSaveButton]}
+                        onPress={saveTaskEditor}
+                        activeOpacity={0.8}
+                        accessibilityRole="button"
+                        accessibilityLabel="Save task changes"
+                        testID="saveTaskButton"
+                      >
+                        <Text style={styles.queenButtonText}>Save changes</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[styles.queenButton, styles.queenButtonSecondary]}
+                        onPress={closeTaskEditor}
+                        activeOpacity={0.8}
+                        accessibilityRole="button"
+                        accessibilityLabel="Close task editor without saving"
+                        testID="closeTaskEditorButton"
+                      >
+                        <Text style={styles.queenButtonSecondaryText}>Close</Text>
+                      </TouchableOpacity>
+                    </View>
+                    {confirmingDeleteTask === task.id ? (
+                      <View style={styles.deleteConfirmRow}>
+                        <Text style={styles.deleteConfirmText}>Remove this task?</Text>
+                        <TouchableOpacity
+                          style={[styles.queenButton, styles.queenEndButton]}
+                          onPress={() => deleteTask(task.id)}
+                          activeOpacity={0.8}
+                          accessibilityRole="button"
+                          accessibilityLabel="Confirm removing this task"
+                          testID="confirmDeleteTaskButton"
+                        >
+                          <Text style={styles.queenButtonText}>Remove</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[styles.queenButton, styles.queenButtonSecondary]}
+                          onPress={() => setConfirmingDeleteTask(null)}
+                          activeOpacity={0.8}
+                          accessibilityRole="button"
+                          accessibilityLabel="Keep this task"
+                          testID="cancelDeleteTaskButton"
+                        >
+                          <Text style={styles.queenButtonSecondaryText}>Keep it</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : (
+                      <TouchableOpacity
+                        style={[styles.queenButton, styles.queenButtonSecondary, styles.deleteTaskButton]}
+                        onPress={() => setConfirmingDeleteTask(task.id)}
+                        activeOpacity={0.8}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remove ${task.title}`}
+                        testID="deleteTaskButton"
+                      >
+                        <Text style={styles.queenButtonSecondaryText}>Remove task</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                ) : null}
+              </View>
+            );
+          })
+        )}
+      </View>
+    );
+  };
+
   const renderOther = () => {
+    if (tab === 'My Day') {
+      return renderMyDay();
+    }
     const content: Record<Exclude<Tab, 'Home'>, { title: string; sub: string; icon: string }> = {
       'My Day': { title: 'Your day, your pace.', sub: 'A flexible place for tasks and routines. You can change or reschedule anything.', icon: '☀️' },
       Goals: { title: 'Small steps add up.', sub: 'Keep your personal goals and projects moving forward.', icon: '🎯' },
@@ -521,12 +1573,6 @@ export default function App() {
         <View style={styles.largeIcon}><Text style={{ fontSize: 34 }}>{item.icon}</Text></View>
         <Text style={styles.emptyTitle}>{item.title}</Text>
         <Text style={styles.emptySub}>{item.sub}</Text>
-        {tab === 'My Day' ? tasks.map((task) => (
-          <TouchableOpacity key={task.id} style={styles.taskRowFull} onPress={() => toggleTask(task.id)}>
-            <View style={[styles.check, task.done && styles.checkDone]}>{task.done ? <Text style={styles.checkMark}>✓</Text> : null}</View>
-            <Text style={[styles.taskText, task.done && styles.taskDone]}>{task.title}</Text>
-          </TouchableOpacity>
-        )) : null}
         {tab === 'Profile' ? <Text style={styles.comingSoon}>AI connections and account settings will be added in later build steps.</Text> : null}
       </View>
     );
@@ -544,7 +1590,7 @@ export default function App() {
       <Text style={styles.explainer}>Planned provider association — assistant identities are planned to be associated with a provider; persona presets are character-inspired identities, not backed by a provider.</Text>
       <View style={styles.card}>
         {FOUNDING_MEMBERS.map((member) => (
-          <View key={member.name} style={styles.taskRow}>
+          <View key={member.id} style={styles.taskRow}>
             <View style={{ flex: 1 }}>
               <Text style={styles.cardTitle}>{member.name}</Text>
               <Text style={styles.progressText}>
@@ -579,13 +1625,16 @@ export default function App() {
       </View>
       <View style={styles.card}>
         {FOUNDING_MEMBERS.map((member) => {
-          const isSelected = selectedMemberNames.includes(member.name);
+          const isSelected = selectedMemberIds.includes(member.id);
           return (
             <TouchableOpacity
-              key={member.name}
+              key={member.id}
               style={[styles.taskRow, styles.progressRow]}
-              onPress={() => toggleCouncilMember(member.name)}
+              onPress={() => toggleCouncilMember(member.id)}
               activeOpacity={0.7}
+              accessibilityRole="checkbox"
+              accessibilityLabel={`${isSelected ? 'Deselect' : 'Select'} ${member.name} for the Council meeting`}
+              testID={`toggleCouncil-${member.id}`}
             >
               <View style={[styles.check, isSelected && styles.checkDone]}>
                 {isSelected ? <Text style={styles.checkMark}>✓</Text> : null}
@@ -805,12 +1854,70 @@ export default function App() {
         <View style={styles.statusDot} />
       </View>
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        {tasksNotice ? (
+          <View style={styles.noticeBanner} accessibilityLiveRegion="polite">
+            <Text style={styles.noticeText}>{tasksNotice}</Text>
+            <View style={styles.noticeActions}>
+              {tasksLoadFailed ? (
+                <TouchableOpacity
+                  style={styles.noticeButton}
+                  onPress={retryTasksLoad}
+                  activeOpacity={0.8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Try loading saved tasks again"
+                  testID="retryTasksLoad"
+                >
+                  <Text style={styles.noticeButtonText}>Try again</Text>
+                </TouchableOpacity>
+              ) : null}
+              <TouchableOpacity
+                style={styles.noticeButton}
+                onPress={dismissNotices}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityLabel="Dismiss this notice"
+                testID="dismissTasksNotice"
+              >
+                <Text style={styles.noticeButtonText}>Dismiss</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : null}
+        {councilNotice ? (
+          <View style={styles.noticeBanner} accessibilityLiveRegion="polite">
+            <Text style={styles.noticeText}>{councilNotice}</Text>
+            <View style={styles.noticeActions}>
+              {councilSelectionLoadFailed ? (
+                <TouchableOpacity
+                  style={styles.noticeButton}
+                  onPress={retryCouncilLoad}
+                  activeOpacity={0.8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Try loading saved Council picks again"
+                  testID="retryCouncilLoad"
+                >
+                  <Text style={styles.noticeButtonText}>Try again</Text>
+                </TouchableOpacity>
+              ) : null}
+              <TouchableOpacity
+                style={styles.noticeButton}
+                onPress={dismissNotices}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityLabel="Dismiss this notice"
+                testID="dismissCouncilNotice"
+              >
+                <Text style={styles.noticeButtonText}>Dismiss</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : null}
         {screen === 'council' ? renderCouncil() : tab === 'Home' ? (opportunitiesOpen ? renderOpportunities() : renderHome()) : renderOther()}
         <Text style={styles.footer}>A little more organized. A little more you.</Text>
       </ScrollView>
       <View style={styles.tabBar}>
         {(['Home', 'My Day', 'Goals', 'Profile'] as Tab[]).map((name) => (
-          <TouchableOpacity key={name} style={styles.tabButton} onPress={() => { setOpportunitiesOpen(false); setScreen('home'); setTab(name); }} activeOpacity={0.7}>
+          <TouchableOpacity key={name} style={styles.tabButton} onPress={() => { setOpportunitiesOpen(false); setScreen('home'); setTab(name); }} activeOpacity={0.7} accessibilityRole="tab" accessibilityLabel={`${name} tab`} testID={`tab-${name}`}>
             <Text style={[styles.tabIcon, tab === name && styles.tabActive]}>{({ Home: '⌂', 'My Day': '☑', Goals: '◎', Profile: '○' } as Record<Tab, string>)[name]}</Text>
             <Text style={[styles.tabLabel, tab === name && styles.tabLabelActive]}>{name}</Text>
           </TouchableOpacity>
@@ -822,7 +1929,7 @@ export default function App() {
 
 function QuickCard({ icon, title, subtitle, onPress }: { icon: string; title: string; subtitle: string; onPress: () => void }) {
   return (
-    <TouchableOpacity style={styles.quickCard} onPress={onPress} activeOpacity={0.8}>
+    <TouchableOpacity style={styles.quickCard} onPress={onPress} activeOpacity={0.8} accessibilityRole="button" accessibilityLabel={title} testID={`quickCard-${title}`}>
       <Text style={styles.quickIcon}>{icon}</Text>
       <Text style={styles.quickTitle}>{title}</Text>
       <Text style={styles.quickSub}>{subtitle}</Text>
@@ -912,4 +2019,47 @@ const styles = StyleSheet.create({
   queenMemberState: { color: C.muted, fontSize: 11, marginTop: 3 },
   queenMemberActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' },
   queenMessage: { color: C.navy, backgroundColor: C.pale, borderRadius: 12, padding: 12, fontSize: 13, lineHeight: 18, marginTop: 14 },
+  noticeBanner: { backgroundColor: C.pale, borderRadius: 14, borderWidth: 1, borderColor: C.teal, padding: 12, marginTop: 12 },
+  noticeText: { color: C.navy, fontSize: 13, lineHeight: 19 },
+  noticeActions: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 8 },
+  noticeButton: { minHeight: 48, backgroundColor: C.teal, borderRadius: 12, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center', marginRight: 8, marginTop: 4 },
+  noticeButtonText: { color: C.white, fontSize: 12, fontWeight: '800' },
+  todoPanel: { backgroundColor: C.white, borderRadius: 24, minHeight: 350, alignItems: 'center', padding: 24, borderWidth: 1, borderColor: C.line },
+  addRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', width: '100%', marginTop: 12 },
+  addInput: { minHeight: 48, flexGrow: 1, flexBasis: 180, borderWidth: 1, borderColor: C.line, borderRadius: 12, paddingHorizontal: 12, color: C.navy, backgroundColor: C.white, marginTop: 8 },
+  addButton: { minHeight: 48, backgroundColor: C.teal, borderRadius: 12, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center', marginLeft: 8, marginTop: 8 },
+  addButtonText: { color: C.white, fontSize: 13, fontWeight: '800' },
+  taskMessage: { color: C.navy, backgroundColor: C.pale, borderRadius: 12, padding: 10, fontSize: 12, lineHeight: 17, marginTop: 10, width: '100%' },
+  searchInput: { minHeight: 48, width: '100%', borderWidth: 1, borderColor: C.line, borderRadius: 12, paddingHorizontal: 12, color: C.navy, backgroundColor: C.white, marginTop: 10 },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', width: '100%', marginTop: 8 },
+  chip: { minHeight: 48, borderWidth: 1, borderColor: C.line, borderRadius: 24, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center', marginRight: 8, marginTop: 8, backgroundColor: C.white },
+  chipSelected: { backgroundColor: C.teal, borderColor: C.teal },
+  chipText: { color: C.navy, fontSize: 12, fontWeight: '700' },
+  chipTextSelected: { color: C.white, fontWeight: '800' },
+  todoItem: { width: '100%', borderTopWidth: 1, borderTopColor: C.line, paddingTop: 6, marginTop: 6 },
+  todoRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 6 },
+  todoCheckButton: { minHeight: 48, justifyContent: 'center' },
+  todoTitleButton: { flex: 1, alignItems: 'flex-start', justifyContent: 'center', minHeight: 48 },
+  todoMetaRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', marginTop: 4 },
+  priorityDot: { width: 10, height: 10, borderRadius: 5, marginRight: 6 },
+  priorityDotHigh: { backgroundColor: '#C0392B' },
+  priorityDotMedium: { backgroundColor: '#D4A017' },
+  priorityDotLow: { backgroundColor: C.teal },
+  priorityText: { color: C.muted, fontSize: 11, fontWeight: '700', marginRight: 8, textTransform: 'capitalize' },
+  dueLabel: { color: C.muted, fontSize: 11, fontWeight: '700', marginRight: 8 },
+  dueLabelOverdue: { color: '#C0392B' },
+  categoryTag: { color: C.navy, backgroundColor: C.pale, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3, fontSize: 11, fontWeight: '700', marginRight: 8, overflow: 'hidden' },
+  subtaskProgress: { color: C.teal, fontSize: 11, fontWeight: '800' },
+  editorPanel: { backgroundColor: C.background, borderRadius: 14, padding: 12, marginTop: 6, marginBottom: 8, width: '100%' },
+  editorLabel: { color: C.navy, fontSize: 12, fontWeight: '800', marginTop: 10 },
+  editorInput: { minHeight: 48, borderWidth: 1, borderColor: C.line, borderRadius: 12, paddingHorizontal: 12, color: C.navy, backgroundColor: C.white, marginTop: 6 },
+  editorNotes: { minHeight: 72, paddingTop: 12, textAlignVertical: 'top' },
+  pickerRow: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 4 },
+  subtaskRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 4 },
+  removeText: { color: C.muted, fontSize: 16, fontWeight: '800', paddingHorizontal: 8 },
+  editorActions: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 12 },
+  editorSaveButton: { flexGrow: 1 },
+  deleteConfirmRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', marginTop: 12 },
+  deleteConfirmText: { color: C.navy, fontSize: 13, fontWeight: '800', marginRight: 8 },
+  deleteTaskButton: { marginTop: 12, alignSelf: 'flex-start' },
 });
